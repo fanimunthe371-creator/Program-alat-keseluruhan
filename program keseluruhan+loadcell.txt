@@ -1,0 +1,121 @@
+#include <DHT.h>
+#include <Servo.h>
+#include <HX711.h>
+
+// --- PENGATURAN PIN ---
+const int DHT_PIN = D2;
+const int LDR_PIN = A0;
+const int LOADCELL_DOUT_PIN = D3;
+const int LOADCELL_SCK_PIN = D1;
+const int PELTIER_RELAY_PIN = D6;
+const int FAN_PWM_PIN = D7;
+const int SERVO_KIRI_PIN = D5;
+const int SERVO_KANAN_PIN = D8;
+
+// --- PENGATURAN LOGIKA ---
+const float AMBANG_BATAS_SUHU = 29.0;
+const int AMBANG_BATAS_CAHAYA = 400;
+#define DHT_TYPE DHT22
+const float FAKTOR_KALIBRASI = 329.9; // Ganti dengan hasil kalibrasi Anda
+
+// Sudut Servo
+const int SUDUT_BUKA_KIRI = 0, SUDUT_TUTUP_KIRI = 180;
+const int SUDUT_BUKA_KANAN = 180, SUDUT_TUTUP_KANAN = 0;
+
+// Inisialisasi objek
+DHT dht(DHT_PIN, DHT_TYPE);
+Servo servoKiri, servoKanan;
+HX711 timbangan;
+
+// Variabel status
+bool pemanasAktif = false, atapSudahTertutup = false;
+float massaAwal = 0.0, massaTarget = 0.0;
+bool massaAwalSudahDiatur = false;
+
+void setup() {
+  Serial.begin(9600);
+  Serial.println("Memulai Program Pengering Otomatis (Mode Offline)...");
+  
+  dht.begin();
+  servoKiri.attach(SERVO_KIRI_PIN);
+  servoKanan.attach(SERVO_KANAN_PIN);
+  
+  timbangan.begin(LOADCELL_DOUT_PIN, LOADCELL_SCK_PIN);
+  timbangan.set_scale(FAKTOR_KALIBRASI);
+  timbangan.tare();
+  Serial.println("Timbangan siap. Silakan letakkan kerupuk.");
+
+  pinMode(PELTIER_RELAY_PIN, OUTPUT);
+  pinMode(FAN_PWM_PIN, OUTPUT);
+  analogWriteFreq(25000);
+
+  // Atur kondisi awal
+  digitalWrite(PELTIER_RELAY_PIN, HIGH);
+  analogWrite(FAN_PWM_PIN, 0);
+  servoKiri.write(SUDUT_BUKA_KIRI);
+  servoKanan.write(SUDUT_BUKA_KANAN);
+}
+
+void loop() {
+  // Baca data dari semua sensor
+  float suhu = dht.readTemperature();
+  int nilaiCahaya = analogRead(LDR_PIN);
+  float berat = timbangan.get_units(5);
+
+  // Atur massa awal jika belum diatur
+  if (!massaAwalSudahDiatur && berat > 1.0) {
+    massaAwal = berat;
+    massaTarget = massaAwal * 0.05;
+    massaAwalSudahDiatur = true;
+    Serial.print("Massa Awal terdeteksi: "); Serial.print(massaAwal, 2); Serial.println(" g");
+    Serial.print("Massa Target (5%): "); Serial.print(massaTarget, 2); Serial.println(" g");
+  }
+
+  // Tampilkan status di Serial Monitor
+  Serial.print("Suhu: ");
+  if (isnan(suhu)) {
+    Serial.print("Gagal | ");
+  } else {
+    Serial.print(suhu); Serial.print(" *C | ");
+  }
+  Serial.print("Cahaya: "); Serial.print(nilaiCahaya);
+  Serial.print(" | Berat: "); Serial.print(berat, 2); Serial.print(" g");
+  Serial.print(" | Atap: "); Serial.print(atapSudahTertutup ? "TUTUP" : "BUKA");
+  Serial.print(" | Pemanas: "); Serial.println(pemanasAktif ? "AKTIF" : "MATI");
+
+  // Jalankan logika kontrol
+  kontrolSuhu(suhu);
+  kontrolCahaya(nilaiCahaya);
+
+  // Cek notifikasi (hanya tampil di Serial Monitor)
+  if (massaAwalSudahDiatur && berat <= massaTarget) {
+    Serial.println("!!! MASSA TARGET TERCAPAI. PENGERINGAN SELESAI !!!");
+  }
+  
+  delay(2000); // Jeda 2 detik sebelum loop berikutnya
+}
+
+void kontrolSuhu(float temperatur) {
+  if (isnan(temperatur)) return;
+  if (temperatur <= AMBANG_BATAS_SUHU && !pemanasAktif) {
+    digitalWrite(PELTIER_RELAY_PIN, LOW);
+    analogWrite(FAN_PWM_PIN, 1023);
+    pemanasAktif = true;
+  } else if (temperatur > AMBANG_BATAS_SUHU && pemanasAktif) {
+    digitalWrite(PELTIER_RELAY_PIN, HIGH);
+    analogWrite(FAN_PWM_PIN, 0);
+    pemanasAktif = false;
+  }
+}
+
+void kontrolCahaya(int cahaya) {
+  if (cahaya < AMBANG_BATAS_CAHAYA && !atapSudahTertutup) {
+    servoKiri.write(SUDUT_TUTUP_KIRI);
+    servoKanan.write(SUDUT_TUTUP_KANAN);
+    atapSudahTertutup = true;
+  } else if (cahaya >= AMBANG_BATAS_CAHAYA && atapSudahTertutup) {
+    servoKiri.write(SUDUT_BUKA_KIRI);
+    servoKanan.write(SUDUT_BUKA_KANAN);
+    atapSudahTertutup = false;
+  }
+}
